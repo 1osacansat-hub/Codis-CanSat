@@ -1,0 +1,227 @@
+import processing.serial.*;
+import java.util.ArrayList;
+import java.text.SimpleDateFormat;
+import java.io.File;
+
+Serial port;
+
+// Variables globales
+float az = 0;
+float gy = 0;
+float vibracion = 0;
+
+int marginLeft = 60;
+int graphWidth = 780;
+int graphHeight = 130;
+int spacing = 60;
+int totalSeconds = 200;
+
+int startTime;
+int offsetTiempo = 0;
+String ultimaLinea = "";
+
+// --- NUEVO ---
+String baseFolder;
+String dayFolder;
+String sessionFolder;
+PrintWriter dataFile;
+int lastScreenshotTime = 0;
+int screenshotInterval = 10000; // 10 segundos
+// -------------
+
+class Dato {
+  float tiempo;
+  float az;
+  float gy;
+  float vibracion;
+
+  Dato(float t, float az_, float gy_, float vib_) {
+    tiempo = t;
+    az = az_;
+    gy = gy_;
+    vibracion = vib_;
+  }
+}
+
+ArrayList<Dato> datos = new ArrayList<Dato>();
+
+void setup() {
+  size(900, 650);
+  background(255);
+
+  printArray(Serial.list());
+  String[] puertos = Serial.list();
+  if (puertos.length > 0) {
+    port = new Serial(this, puertos[0], 38400);
+  } else {
+    println("⚠️ No hay puertos serie disponibles.");
+    noLoop();
+  }
+
+  startTime = millis();
+
+  // --- CREAR CARPETAS ---
+  String userHome = System.getProperty("user.home");
+  baseFolder = userHome + "/Documents/giroscopios";
+
+  File base = new File(baseFolder);
+  if (!base.exists()) base.mkdirs();
+
+  String today = new SimpleDateFormat("yyyy-MM-dd").format(new java.util.Date());
+  dayFolder = baseFolder + "/" + today;
+  File day = new File(dayFolder);
+  if (!day.exists()) day.mkdirs();
+
+  String sessionTime = new SimpleDateFormat("HH-mm-ss").format(new java.util.Date());
+  sessionFolder = dayFolder + "/sesion_" + sessionTime;
+  File session = new File(sessionFolder);
+  session.mkdirs();
+
+  try {
+    dataFile = new PrintWriter(new File(sessionFolder, "datos.csv"));
+    dataFile.println("tiempo,az,gy,vibracion"); // Cabecera CSV
+  } catch (Exception e) {
+    println("❌ Error creando archivo CSV:");
+    e.printStackTrace();
+  }
+  // ------------------------
+}
+
+void draw() {
+  background(255);
+  drawAxes();
+
+  for (int i = 1; i < datos.size(); i++) {
+    Dato d1 = datos.get(i - 1);
+    Dato d2 = datos.get(i);
+
+    if (d2.tiempo >= offsetTiempo && d2.tiempo <= offsetTiempo + totalSeconds) {
+      float x1 = marginLeft + map(d1.tiempo - offsetTiempo, 0, totalSeconds, 0, graphWidth);
+      float x2 = marginLeft + map(d2.tiempo - offsetTiempo, 0, totalSeconds, 0, graphWidth);
+
+      // AZ
+      stroke(0, 150, 255);
+      line(x1, 80 + map(d1.az, -20, 20, graphHeight, 0),
+           x2, 80 + map(d2.az, -20, 20, graphHeight, 0));
+
+      // GY
+      int yGyro = 80 + graphHeight + spacing;
+      stroke(0, 255, 0);
+      line(x1, yGyro + map(d1.gy, -10, 10, graphHeight, 0),
+           x2, yGyro + map(d2.gy, -10, 10, graphHeight, 0));
+
+      // Vibración
+      int yVib = 80 + 2 * (graphHeight + spacing);
+      stroke(200, 0, 200);
+      line(x1, yVib + map(d1.vibracion, 0, 30, graphHeight, 0),
+           x2, yVib + map(d2.vibracion, 0, 30, graphHeight, 0));
+    }
+  }
+
+  drawFooter();
+  leerSerial();
+
+  // --- CAPTURA AUTOMÁTICA ---
+  if (millis() - lastScreenshotTime >= screenshotInterval) {
+    String filename = sessionFolder + "/captura_" +
+                      new SimpleDateFormat("HH-mm-ss").format(new java.util.Date()) +
+                      ".png";
+    saveFrame(filename);
+    println("📸 Captura guardada: " + filename);
+    lastScreenshotTime = millis();
+  }
+  // ---------------------------
+}
+
+void leerSerial() {
+  while (port != null && port.available() > 0) {
+    String line = port.readStringUntil('\n');
+    if (line == null) continue;
+    line = trim(line);
+    if (line.length() == 0) continue;
+
+    // Guardar línea original en CSV también si quieres
+    // dataFile.println("RAW," + line);
+
+    if (line.startsWith("velocidad angular")) {
+      String[] v = splitTokens(line.substring(line.indexOf("=")+1), " ");
+      gy = float(v[1]);
+    }
+
+    if (line.startsWith("aceleracion")) {
+      String[] a = splitTokens(line.substring(line.indexOf("=")+1), " ");
+      az = float(a[2]);
+    }
+
+    if (line.startsWith("vibracion")) {
+      vibracion = float(line.substring(line.indexOf("=")+1));
+    }
+
+    if (line.contains("-----------------------------")) {
+      float tiempo = (millis() - startTime) / 1000.0;
+      datos.add(new Dato(tiempo, az, gy, vibracion));
+
+      // Guardar en CSV
+      dataFile.println(tiempo + "," + az + "," + gy + "," + vibracion);
+      dataFile.flush();
+
+      ultimaLinea = "AZ=" + nf(az, 0, 2) +
+                    "   GY=" + nf(gy, 0, 2) +
+                    "   VIB=" + nf(vibracion, 0, 2);
+    }
+  }
+}
+
+void drawAxes() {
+  textSize(12);
+  fill(0);
+
+  drawGraph("Aceleración Z (m/s²)", -20, 20, 80, color(0, 150, 255));
+  drawGraph("Velocidad angular Y (rad/s)", -10, 10, 80 + graphHeight + spacing, color(0, 255, 0));
+  drawGraph("Vibración (m/s²)", 0, 30, 80 + 2 * (graphHeight + spacing), color(200, 0, 200));
+
+  int primerMarca = offsetTiempo - (offsetTiempo % 15);
+  for (int s = primerMarca; s <= primerMarca + totalSeconds; s += 15) {
+    float xMark = marginLeft + map(s - offsetTiempo, 0, totalSeconds, 0, graphWidth);
+    stroke(180);
+    for (int i = 0; i < 3; i++) {
+      int yOffset = 80 + i * (graphHeight + spacing);
+      line(xMark, yOffset, xMark, yOffset + graphHeight);
+      fill(80);
+      text(s + " s", xMark - 10, yOffset + graphHeight + 15);
+    }
+  }
+}
+
+void drawGraph(String title, float minV, float maxV, int yOffset, color c) {
+  stroke(0);
+  line(marginLeft, yOffset, marginLeft, yOffset + graphHeight);
+  line(marginLeft, yOffset + graphHeight, marginLeft + graphWidth, yOffset + graphHeight);
+
+  fill(c);
+  text(title, marginLeft, yOffset - 10);
+
+  for (int i = 0; i <= 5; i++) {
+    float y = map(i, 5, 0, yOffset, yOffset + graphHeight);
+    float v = map(i, 5, 0, minV, maxV);
+    stroke(220);
+    line(marginLeft, y, marginLeft + graphWidth, y);
+    fill(0);
+    text(nf(v, 0, 1), 10, y + 4);
+  }
+}
+
+void drawFooter() {
+  fill(0);
+  textSize(14);
+  text(ultimaLinea, 60, 20);
+  text("← → para desplazarte | Q = Salir", 60, 40);
+  int segundos = millis() / 1000;
+  text("Tiempo transcurrido: " + segundos + " s", 60, 60);
+}
+
+void keyPressed() {
+  if (key == 'q' || key == 'Q') exit();
+  if (keyCode == RIGHT) offsetTiempo += 15;
+  if (keyCode == LEFT) offsetTiempo = max(0, offsetTiempo - 15);
+}
