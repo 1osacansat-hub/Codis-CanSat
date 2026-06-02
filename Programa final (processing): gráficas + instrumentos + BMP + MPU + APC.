@@ -1,0 +1,526 @@
+import processing.serial.*;
+import java.util.ArrayList;
+import java.io.File;
+
+// ================= SERIAL =================
+Serial port;
+
+// ================= DATOS =================
+float temperatura = 0;
+float presion = 0;
+float altitud = 0;
+float az = 0;
+float gy = 0;
+float vibracion = 0;
+
+// GPS
+float latitud = 0;
+float longitud = 0;
+int satelites = 0;
+
+// ================= ACTITUD =================
+float pitch = 0;
+float roll = 0;
+float yaw = 0;
+float lastUpdateTime = 0;
+
+// ================= GRÁFICAS =================
+int marginLeft = 100;
+int graphWidth = 720;
+int graphHeight = 110;
+int spacing = 40;
+int totalSeconds = 200;
+
+int startTime;
+int offsetTiempo = 0;
+int verticalOffset = 0;
+
+ArrayList<Dato> datos = new ArrayList<Dato>();
+
+// Trayectoria GPS
+ArrayList<PVector> gpsTrail = new ArrayList<PVector>();
+float minLat = 999, maxLat = -999;
+float minLon = 999, maxLon = -999;
+
+// CSV
+PrintWriter csvDatos;
+PrintWriter csvGPS;
+
+// Rutas
+String rutaKML;
+
+class Dato {
+  float tiempo, temperatura, presion, altitud, az, gy, vibracion;
+  Dato(float t, float temp, float pres, float alt, float az_, float gy_, float vib_) {
+    tiempo = t;
+    temperatura = temp;
+    presion = pres;
+    altitud = alt;
+    az = az_;
+    gy = gy_;
+    vibracion = vib_;
+  }
+}
+
+float clamp(float v, float minV, float maxV) {
+  return max(minV, min(v, maxV));
+}
+
+// ================= SETUP =================
+void setup() {
+  size(1000, 1800);
+  smooth(8);
+
+  println("PUERTOS DISPONIBLES:");
+  printArray(Serial.list());
+
+  // ============================
+  // DETECCIÓN AUTOMÁTICA APC220
+  // ============================
+  port = null;
+
+  for (int i = 0; i < Serial.list().length; i++) {
+    String nombre = Serial.list()[i];
+    println("Probando puerto: " + nombre);
+
+    if (nombre.contains("USB") || nombre.contains("COM") || nombre.contains("Silicon") || nombre.contains("CP210") || nombre.contains("FTDI")) {
+      port = new Serial(this, Serial.list()[i], 9600);
+      println(">>> Usando puerto APC220: " + nombre);
+      break;
+    }
+  }
+
+  if (port == null) {
+    println("ERROR: No se encontró el APC220.");
+  }
+
+  startTime = millis();
+
+  // ============================
+  // CREAR CARPETAS EN DOCUMENTOS
+  // ============================
+  String docs = System.getProperty("user.home") + "/Documents/";
+
+  String carpetaTelemetria = docs + "Telemetria/";
+  new File(carpetaTelemetria).mkdirs();
+
+  String carpetaEarth = docs + "GoogleEarth/";
+  new File(carpetaEarth).mkdirs();
+
+  // ============================
+  // CREAR ARCHIVOS CSV
+  // ============================
+  csvDatos = createWriter(carpetaTelemetria + "datos_completos.csv");
+  csvGPS = createWriter(carpetaTelemetria + "gps.csv");
+
+  csvDatos.println("tiempo,temperatura,presion,altitud,az,gy,vibracion");
+  csvGPS.println("tiempo,latitud,longitud,altitud,satelites");
+
+  // Ruta KML
+  rutaKML = carpetaEarth + "trayectoria.kml";
+}
+
+// ================= DRAW =================
+void draw() {
+
+  background(255);
+
+  drawArtificialHorizon(width/2 - 250, 160, 120);
+  drawCompass(width/2 + 250, 160, 120);
+
+  int y0 = 320 + verticalOffset;
+
+  drawAxes(y0);
+
+  for (int i = 1; i < datos.size(); i++) {
+
+    Dato d1 = datos.get(i - 1);
+    Dato d2 = datos.get(i);
+
+    if (d2.tiempo >= offsetTiempo && d2.tiempo <= offsetTiempo + totalSeconds) {
+
+      float x1 = marginLeft + map(d1.tiempo - offsetTiempo, 0, totalSeconds, 0, graphWidth);
+      float x2 = marginLeft + map(d2.tiempo - offsetTiempo, 0, totalSeconds, 0, graphWidth);
+
+      drawLine(x1, x2, d1.temperatura, d2.temperatura, 0, 50, y0, color(255,0,0));
+      drawLine(x1, x2, d1.presion, d2.presion, 900, 1100, y0+(graphHeight+spacing), color(0,0,255));
+      drawLine(x1, x2, d1.altitud, d2.altitud, 0, 500, y0+(graphHeight+spacing)*2, color(0,150,0));
+      drawLine(x1, x2, d1.gy, d2.gy, -500, 500, y0+(graphHeight+spacing)*3, color(200,0,200));
+      drawLine(x1, x2, d1.az, d2.az, -5, 5, y0+(graphHeight+spacing)*4, color(0,200,200));
+      drawLine(x1, x2, d1.vibracion, d2.vibracion, 0, 100, y0+(graphHeight+spacing)*5, color(120,0,120));
+    }
+  }
+
+  drawValues(y0);
+
+  drawGPSMap(100, 1500, 800, 200);
+
+  leerSerial();
+}
+
+// ================= LÍNEAS =================
+void drawLine(float x1, float x2, float v1, float v2,
+              float minVal, float maxVal, int yOffset, color c) {
+
+  stroke(c);
+  strokeWeight(3);
+  strokeJoin(ROUND);
+  strokeCap(ROUND);
+
+  float y1 = yOffset + map(clamp(v1, minVal, maxVal), minVal, maxVal, graphHeight, 0);
+  float y2 = yOffset + map(clamp(v2, minVal, maxVal), minVal, maxVal, graphHeight, 0);
+
+  line(x1, y1, x2, y2);
+}
+
+// ================= EJES =================
+void drawAxes(int y0) {
+
+  drawGraph("Temperatura (°C)", y0, 0, 50);
+  drawGraph("Presión (hPa)", y0 + (graphHeight + spacing), 900, 1100);
+  drawGraph("Altitud (m)", y0 + (graphHeight + spacing) * 2, 0, 500);
+  drawGraph("Velocidad Angular (°/s)", y0 + (graphHeight + spacing) * 3, -500, 500);
+  drawGraph("Aceleración Z (g)", y0 + (graphHeight + spacing) * 4, -5, 5);
+  drawGraph("Vibración", y0 + (graphHeight + spacing) * 5, 0, 100);
+}
+
+void drawGraph(String title, int yOffset, float minVal, float maxVal) {
+
+  noStroke();
+  fill(245);
+  rect(marginLeft - 20, yOffset - 25, graphWidth + 40, graphHeight + 50, 12);
+
+  stroke(180);
+  strokeWeight(1.5);
+  noFill();
+  rect(marginLeft - 20, yOffset - 25, graphWidth + 40, graphHeight + 50, 12);
+
+  fill(0);
+  textSize(16);
+  textAlign(LEFT, CENTER);
+  text(title, marginLeft - 10, yOffset - 10);
+
+  stroke(0);
+  strokeWeight(1.5);
+  line(marginLeft, yOffset, marginLeft, yOffset + graphHeight);
+  line(marginLeft, yOffset + graphHeight, marginLeft + graphWidth, yOffset + graphHeight);
+
+  int divisions = 5;
+  float step = (maxVal - minVal) / divisions;
+
+  for (int i = 0; i <= divisions; i++) {
+
+    float value = minVal + step * i;
+    float y = yOffset + map(value, minVal, maxVal, graphHeight, 0);
+
+    stroke(210);
+    strokeWeight(1);
+    line(marginLeft, y, marginLeft + graphWidth, y);
+
+    fill(50);
+    textSize(12);
+    textAlign(RIGHT, CENTER);
+    text(nf(value,0,1), marginLeft - 8, y);
+  }
+}
+
+// ================= VALORES =================
+void drawValues(int y0) {
+
+  fill(0);
+  textSize(14);
+  textAlign(LEFT, CENTER);
+
+  int x = marginLeft + graphWidth + 30;
+
+  text("Temp: " + nf(temperatura,0,2)+" °C", x, y0 + 20);
+  text("Presión: " + nf(presion,0,2)+" hPa", x, y0 + (graphHeight+spacing) + 20);
+  text("Altitud: " + nf(altitud,0,2)+" m", x, y0 + (graphHeight+spacing)*2 + 20);
+  text("Giro: " + nf(gy,0,2)+" °/s", x, y0 + (graphHeight+spacing)*3 + 20);
+  text("Acel Z: " + nf(az,0,2)+" g", x, y0 + (graphHeight+spacing)*4 + 20);
+  text("Vibración: " + nf(vibracion,0,2), x, y0 + (graphHeight+spacing)*5 + 20);
+
+  text("Latitud: " + latitud, x, y0 + (graphHeight+spacing)*6 + 20);
+  text("Longitud: " + longitud, x, y0 + (graphHeight+spacing)*6 + 40);
+  text("Satélites: " + satelites, x, y0 + (graphHeight+spacing)*6 + 60);
+}
+
+// ================= MAPA GPS =================
+void drawGPSMap(int x, int y, int w, int h) {
+
+  fill(245);
+  stroke(180);
+  strokeWeight(2);
+  rect(x, y, w, h, 12);
+
+  fill(0);
+  textSize(18);
+  text("Mapa GPS (trayectoria)", x, y - 10);
+
+  if (gpsTrail.size() < 2) {
+    textSize(16);
+    text("Esperando señal GPS...", x + 20, y + 40);
+    return;
+  }
+
+  stroke(0, 120, 255);
+  strokeWeight(2);
+  noFill();
+
+  beginShape();
+  for (PVector p : gpsTrail) {
+    float px = map(p.x, minLon, maxLon, x, x + w);
+    float py = map(p.y, minLat, maxLat, y + h, y);
+    vertex(px, py);
+  }
+  endShape();
+
+  PVector last = gpsTrail.get(gpsTrail.size() - 1);
+  float px = map(last.x, minLon, maxLon, x, x + w);
+  float py = map(last.y, minLat, maxLat, y + h, y);
+
+  fill(255, 0, 0);
+  noStroke();
+  ellipse(px, py, 12, 12);
+}
+
+// ================= HORIZONTE =================
+void drawArtificialHorizon(float cx, float cy, float radius) {
+
+  pushMatrix();
+  translate(cx, cy);
+
+  stroke(40);
+  strokeWeight(6);
+  fill(230);
+  ellipse(0, 0, radius*2+20, radius*2+20);
+
+  PGraphics pg = createGraphics(int(radius*2), int(radius*2));
+  pg.beginDraw();
+  pg.translate(radius, radius);
+
+  pg.rotate(radians(roll));
+  pg.translate(0, pitch * 3);
+
+  pg.noStroke();
+  pg.fill(60, 140, 255);
+  pg.rect(-radius*2, -radius*2, radius*4, radius*2);
+
+  pg.fill(150, 90, 40);
+  pg.rect(-radius*2, 0, radius*4, radius*2);
+
+  pg.stroke(255);
+  pg.strokeWeight(3);
+  pg.line(-radius*2, 0, radius*2, 0);
+
+  pg.stroke(255);
+  pg.strokeWeight(2);
+  for (int ang = -30; ang <= 30; ang += 5) {
+    float y = -ang * 3;
+    int len = (ang % 10 == 0) ? 60 : 30;
+    pg.line(-len, y, len, y);
+  }
+
+  pg.endDraw();
+
+  PGraphics mask = createGraphics(int(radius*2), int(radius*2));
+  mask.beginDraw();
+  mask.background(0);
+  mask.noStroke();
+  mask.fill(255);
+  mask.ellipse(radius, radius, radius*2, radius*2);
+  mask.endDraw();
+
+  pg.mask(mask);
+
+  imageMode(CENTER);
+  image(pg, 0, 0);
+
+  stroke(0);
+  strokeWeight(4);
+  line(-25, 0, 25, 0);
+  line(0, 0, 0, 18);
+
+  popMatrix();
+}
+
+// ================= BRÚJULA =================
+void drawCompass(float cx, float cy, float radius){
+
+  pushMatrix();
+  translate(cx, cy);
+
+  stroke(40);
+  strokeWeight(6);
+  fill(230);
+  ellipse(0, 0, radius*2+20, radius*2+20);
+
+  pushMatrix();
+  rotate(radians(-yaw));
+
+  for (int i = 0; i < 360; i += 5) {
+
+    float ang = radians(i);
+    float r1 = radius - 10;
+    float r2 = radius;
+
+    if (i % 30 == 0) r1 = radius - 20;
+
+    float x1 = cos(ang) * r1;
+    float y1 = sin(ang) * r1;
+    float x2 = cos(ang) * r2;
+    float y2 = sin(ang) * r2;
+
+    stroke(0);
+    strokeWeight(i % 30 == 0 ? 3 : 1);
+    line(x1, y1, x2, y2);
+
+    if (i % 30 == 0) {
+      fill(0);
+      textAlign(CENTER, CENTER);
+      textSize(18);
+
+      String txt = str(i/10);
+      if (i == 0) txt = "N";
+      if (i == 90) txt = "E";
+      if (i == 180) txt = "S";
+      if (i == 270) txt = "W";
+
+      float tx = cos(ang) * (radius - 40);
+      float ty = sin(ang) * (radius - 40);
+      text(txt, tx, ty);
+    }
+  }
+
+  popMatrix();
+
+  stroke(255, 80, 0);
+  strokeWeight(5);
+  line(0, -radius + 15, 0, -radius + 35);
+
+  popMatrix();
+}
+
+// ================= SERIAL =================
+void leerSerial() {
+
+  if (port == null) return;
+
+  while (port.available() > 0) {
+
+    String line = port.readStringUntil('\n');
+    if (line == null) return;
+
+    line = trim(line);
+    if (line.length() == 0) return;
+
+    println("RX: " + line);
+
+    String[] partes = splitTokens(line, " ");
+
+    for (String p : partes) {
+      if (p.startsWith("T=")) temperatura = float(p.substring(2));
+      else if (p.startsWith("P=")) presion = float(p.substring(2));
+      else if (p.startsWith("ALT=")) altitud = float(p.substring(4));
+      else if (p.startsWith("AZ=")) az = float(p.substring(3));
+      else if (p.startsWith("GY=")) gy = float(p.substring(3));
+      else if (p.startsWith("VIB=")) {
+        float vibRaw = float(p.substring(4));
+        vibracion = map(vibRaw, 0, 30000, 0, 100);
+      }
+      else if (p.startsWith("LAT=")) latitud = float(p.substring(4));
+      else if (p.startsWith("LON=")) longitud = float(p.substring(4));
+      else if (p.startsWith("SAT=")) satelites = int(p.substring(4));
+    }
+
+    if (latitud != 0 && longitud != 0) {
+      gpsTrail.add(new PVector(longitud, latitud));
+      minLat = min(minLat, latitud);
+      maxLat = max(maxLat, latitud);
+      minLon = min(minLon, longitud);
+      maxLon = max(maxLon, longitud);
+    }
+
+    float tiempo = (millis() - startTime) / 1000.0;
+    float currentTime = millis() / 1000.0;
+    float dt = currentTime - lastUpdateTime;
+    lastUpdateTime = currentTime;
+
+    yaw += gy * dt;
+    yaw %= 360;
+
+    pitch = az * 15;
+    roll = gy * 0.1;
+
+    datos.add(new Dato(tiempo, temperatura, presion, altitud, az, gy, vibracion));
+
+    // ===== GUARDAR CSV COMPLETO =====
+    csvDatos.println(
+      tiempo + "," +
+      temperatura + "," +
+      presion + "," +
+      altitud + "," +
+      az + "," +
+      gy + "," +
+      vibracion
+    );
+    csvDatos.flush();
+
+    // ===== GUARDAR CSV GPS =====
+    if (latitud != 0 && longitud != 0) {
+      csvGPS.println(
+        tiempo + "," +
+        latitud + "," +
+        longitud + "," +
+        altitud + "," +
+        satelites
+      );
+      csvGPS.flush();
+
+      // ===== ACTUALIZAR KML =====
+      generarKML();
+    }
+  }
+}
+
+// ================= GENERAR KML =================
+void generarKML() {
+  PrintWriter kml = createWriter(rutaKML);
+
+  kml.println("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+  kml.println("<kml xmlns=\"http://www.opengis.net/kml/2.2\">");
+  kml.println("<Document>");
+  kml.println("<name>Trayectoria en tiempo real</name>");
+
+  kml.println("<Placemark>");
+  kml.println("<LineString>");
+  kml.println("<extrude>1</extrude>");
+  kml.println("<altitudeMode>absolute</altitudeMode>");
+  kml.println("<coordinates>");
+
+  for (PVector p : gpsTrail) {
+    kml.println(p.x + "," + p.y + "," + altitud);
+  }
+
+  kml.println("</coordinates>");
+  kml.println("</LineString>");
+  kml.println("</Placemark>");
+
+  kml.println("</Document>");
+  kml.println("</kml>");
+
+  kml.flush();
+  kml.close();
+}
+
+// ================= CONTROLES =================
+void keyPressed(){
+
+  if(keyCode==RIGHT) offsetTiempo+=15;
+  if(keyCode==LEFT) offsetTiempo=max(0,offsetTiempo-15);
+
+  if(keyCode==UP) verticalOffset+=20;
+  if(keyCode==DOWN) verticalOffset-=20;
+
+  verticalOffset=constrain(verticalOffset,-1300,200);
+}
