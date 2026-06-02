@@ -1,0 +1,224 @@
+import processing.serial.*;
+import java.io.File;
+import java.util.ArrayList;
+
+Serial port;
+
+PrintWriter output;
+int contador = 1;
+
+PImage logo;
+
+String ultimaLinea = "";
+
+// Parámetros de las gráficas
+int marginLeft = 60;
+int graphWidth = 780;
+int graphHeight = 130;
+int spacing = 60;
+int totalSeconds = 200;
+
+int startTime;
+int offsetTiempo = 0;
+
+// Datos guardados
+class Dato {
+  float tiempo;
+  float temperatura;
+  float presion;
+  float altitud;
+  Dato(float t, float temp, float pres, float alt) {
+    tiempo = t;
+    temperatura = temp;
+    presion = pres;
+    altitud = alt;
+  }
+}
+ArrayList<Dato> datos = new ArrayList<Dato>();
+
+void setup() {
+  size(900, 600);
+  background(255);
+
+  logo = loadImage("logo_osa.png");
+
+  startTime = millis();
+
+  printArray(Serial.list());
+  String[] puertos = Serial.list();
+  if (puertos.length > 0) {
+    port = new Serial(this, puertos[0], 9600);
+  } else {
+    println("⚠️ No hay puertos serie disponibles.");
+    noLoop();
+  }
+
+  // CREACIÓN DE CARPETAS
+  String rutaDocumentos = System.getProperty("user.home") + File.separator + "Documents";
+  String carpetaPrincipal = rutaDocumentos + File.separator + "gráfica de BMP";
+
+  File carpeta1 = new File(carpetaPrincipal);
+  if (!carpeta1.exists()) carpeta1.mkdirs();
+
+  String fecha = year() + "-" + nf(month(), 2) + "-" + nf(day(), 2);
+  String carpetaDia = carpetaPrincipal + File.separator + fecha;
+
+  File carpeta2 = new File(carpetaDia);
+  if (!carpeta2.exists()) carpeta2.mkdirs();
+
+  String hora = nf(hour(), 2) + "-" + nf(minute(), 2) + "-" + nf(second(), 2);
+  String nombreArchivo = "dades_bmp280_" + hora + ".csv";
+
+  output = createWriter(carpetaDia + File.separator + nombreArchivo);
+
+  output.println("Muestra,Hora,Presión (hPa),Temperatura (°C),Altitud (m)");
+}
+
+void draw() {
+  background(255);
+  drawAxes();
+
+  for (int i = 1; i < datos.size(); i++) {
+    Dato d1 = datos.get(i - 1);
+    Dato d2 = datos.get(i);
+
+    if (d2.tiempo >= offsetTiempo && d2.tiempo <= offsetTiempo + totalSeconds) {
+      float x1 = marginLeft + map(d1.tiempo - offsetTiempo, 0, totalSeconds, 0, graphWidth);
+      float x2 = marginLeft + map(d2.tiempo - offsetTiempo, 0, totalSeconds, 0, graphWidth);
+
+      // Temperatura
+      float tY1 = map(d1.temperatura, 0, 50, graphHeight, 0);
+      float tY2 = map(d2.temperatura, 0, 50, graphHeight, 0);
+      stroke(255, 0, 0);
+      line(x1, 80 + tY1, x2, 80 + tY2);
+
+      // Presión
+      float pY1 = map(d1.presion, 900, 1100, graphHeight, 0);
+      float pY2 = map(d2.presion, 900, 1100, graphHeight, 0);
+      stroke(0, 0, 255);
+      line(x1, 80 + graphHeight + spacing + pY1, x2, 80 + graphHeight + spacing + pY2);
+
+      // Altitud
+      float aY1 = map(d1.altitud, 0, 500, graphHeight, 0);
+      float aY2 = map(d2.altitud, 0, 500, graphHeight, 0);
+      stroke(0, 150, 0);
+      line(x1, 80 + 2 * (graphHeight + spacing) + aY1, x2, 80 + 2 * (graphHeight + spacing) + aY2);
+    }
+  }
+
+  drawFooter();
+  leerSerial();
+}
+
+void leerSerial() {
+  while (port != null && port.available() > 0) {
+    String line = port.readStringUntil('\n');
+
+    if (line != null) {
+      line = trim(line);
+      println("Recibido: " + line);
+
+      if (line.length() == 0) continue;
+
+      // Acepta coma o punto y coma
+      String[] partes = splitTokens(line, ",;");
+
+      // Deben llegar 5 valores: muestra, temp, pres, alt, texto
+      if (partes.length < 4) continue;
+
+      // Validar solo los numéricos
+      if (!isNumeric(partes[1]) || !isNumeric(partes[2]) || !isNumeric(partes[3])) continue;
+
+      float temperatura = float(partes[1]);
+      float presion = float(partes[2]) / 100.0;  // CORRECCIÓN: Pa → hPa
+      float altitud = float(partes[3]);
+      float tiempo = (millis() - startTime) / 1000.0;
+
+      datos.add(new Dato(tiempo, temperatura, presion, altitud));
+
+      ultimaLinea = "Última línea válida: " +
+                    nf(temperatura, 0, 2) + " °C, " +
+                    nf(presion, 0, 2) + " hPa, " +
+                    nf(altitud, 0, 2) + " m";
+
+      String hora = nf(hour(), 2) + ":" + nf(minute(), 2) + ":" + nf(second(), 2);
+      output.println(contador + "," + hora + "," + presion + "," + temperatura + "," + altitud);
+      output.flush();
+      contador++;
+    }
+  }
+}
+
+void drawAxes() {
+  textSize(12);
+  fill(0);
+
+  drawGraph("Temperatura (°C)", 0, 50, 80, color(255, 0, 0));
+  drawGraph("Presión (hPa)", 900, 1100, 80 + graphHeight + spacing, color(0, 0, 255));
+  drawGraph("Altitud (m)", 0, 500, 80 + 2 * (graphHeight + spacing), color(0, 150, 0));
+
+  int primerMarca = offsetTiempo - (offsetTiempo % 15);
+  for (int s = primerMarca; s <= primerMarca + totalSeconds; s += 15) {
+    float xMark = marginLeft + map(s - offsetTiempo, 0, totalSeconds, 0, graphWidth);
+    stroke(180);
+    for (int i = 0; i < 3; i++) {
+      int yOffset = 80 + i * (graphHeight + spacing);
+      line(xMark, yOffset, xMark, yOffset + graphHeight);
+      fill(80);
+      text(s + " s", xMark - 10, yOffset + graphHeight + 15);
+    }
+  }
+
+  if (logo != null) {
+    image(logo, width - 120, height - 120, 100, 100);
+  }
+}
+
+void drawGraph(String title, float minV, float maxV, int yOffset, color c) {
+  stroke(0);
+  line(marginLeft, yOffset, marginLeft, yOffset + graphHeight);
+  line(marginLeft, yOffset + graphHeight, marginLeft + graphWidth, yOffset + graphHeight);
+
+  fill(c);
+  text(title, marginLeft, yOffset - 10);
+
+  for (int i = 0; i <= 5; i++) {
+    float y = map(i, 5, 0, yOffset, yOffset + graphHeight);
+    float v = map(i, 5, 0, minV, maxV);
+    stroke(220);
+    line(marginLeft, y, marginLeft + graphWidth, y);
+    fill(0);
+    text(nf(v, 0, 1), 10, y + 4);
+  }
+}
+
+void drawFooter() {
+  fill(0);
+  textSize(14);
+  text(ultimaLinea, 60, 20);
+  text("← → para desplazarte | Q = Salir", 60, 40);
+  int segundos = millis() / 1000;
+  text("Tiempo transcurrido: " + segundos + " s", 60, 60);
+}
+
+boolean isNumeric(String s) {
+  try {
+    Float.parseFloat(s);
+    return true;
+  } catch (Exception e) {
+    return false;
+  }
+}
+
+void keyPressed() {
+  if (key == 'q' || key == 'Q') {
+    output.close();
+    exit();
+  }
+  if (keyCode == RIGHT) {
+    offsetTiempo += 15;
+  }
+  if (keyCode == LEFT) {
+    offsetTiempo = max(0, offsetTiempo - 15);
+  }
+}
